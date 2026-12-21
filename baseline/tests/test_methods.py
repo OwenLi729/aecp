@@ -11,7 +11,6 @@ from baseline.metrics import evaluate
 @pytest.mark.parametrize("method", METHODS)
 def test_randomized_cutoffs_match_direct_conformal_pvalues(stages, classes, method):
     rng = np.random.default_rng(4)
-    # Discrete scores exercise exact ties; these are unit-test inputs, not a simulation runner.
     scores = rng.integers(0, 4, size=(100, stages, classes)) / 4
     labels = rng.integers(classes, size=100)
     test = rng.integers(0, 4, size=(20, stages, classes)) / 4
@@ -22,9 +21,10 @@ def test_randomized_cutoffs_match_direct_conformal_pvalues(stages, classes, meth
     level = Fraction(1, 10) if method == "Naive" else Fraction(1, 10 * stages)
     for t in range(stages):
         for k in range(classes):
-            greater = ((values[:, t, None] > test[None, :, t, k]) |
-                       ((values[:, t, None] == test[None, :, t, k]) &
-                        (cal_marks[:, t, None] >= test_marks[None, :, t])))
+            greater = (values[:, t, None] > test[None, :, t, k]) | (
+                (values[:, t, None] == test[None, :, t, k])
+                & (cal_marks[:, t, None] >= test_marks[None, :, t])
+            )
             reference[:, t, k] = (1 + greater.sum(axis=0)) / 101 > float(level)
     np.testing.assert_array_equal(raw_prediction_sets(fitted, test, test_marks), reference)
     nested = predict_sequence(fitted, test, test_marks)
@@ -37,10 +37,11 @@ def test_bonferroni_contains_matched_naive_with_all_tied_scores():
     rng = np.random.default_rng(2)
     marks, test_marks = rng.random((100, 2)), rng.random((20, 2))
     test = np.ones((20, 2, 6))
-    masks = [predict_sequence(calibrate(method, scores, labels, tie_breakers=marks), test, test_marks)
-             for method in METHODS]
+    masks = [
+        predict_sequence(calibrate(method, scores, labels, tie_breakers=marks), test, test_marks)
+        for method in METHODS
+    ]
     assert not (masks[0] & ~masks[1]).any()
-    # Reordering rows along with their auxiliary marks cannot change cutoffs.
     order = rng.permutation(100)
     first = calibrate("Bonferroni", scores, labels, tie_breakers=marks)
     second = calibrate("Bonferroni", scores[order], labels[order], tie_breakers=marks[order])
@@ -71,12 +72,15 @@ def test_rejects_invalid_labels_and_mismatched_prediction_shape():
 
 
 def test_metrics_count_empty_sets_as_unresolved_and_measure_any_stage_error():
-    masks = np.array([
-        [[1, 0], [1, 0]],
-        [[1, 1], [0, 1]],
-        [[0, 0], [0, 0]],
-        [[1, 1], [1, 1]],
-    ], dtype=bool)
+    masks = np.array(
+        [
+            [[1, 0], [1, 0]],
+            [[1, 1], [0, 1]],
+            [[0, 0], [0, 0]],
+            [[1, 1], [1, 1]],
+        ],
+        dtype=bool,
+    )
     result = evaluate(masks, np.array([0, 1, 0, 1]))
     assert result["amr"] == 0.25
     assert result["mean_stopping_stage"] == 2.25

@@ -1,0 +1,22 @@
+{
+  "release_evidences.json": [
+    40278013,
+    "0660962abe0bbf99e1fb77188c253597"
+  ],
+  "release_test_patients.zip": [
+    40278016,
+    "6fd53d331cf19ed4439bf4f46b92ee94"
+  ],
+  "release_train_patients.zip": [
+    40278019,
+    "f75a78420ccb061951daa4db2d62139b"
+  ],
+  "release_validate_patients.zip": [
+    40278022,
+    "e4db88e9082f18410de6fd0cb7e74d18"
+  ],
+  "release_conditions.json": [
+    62561569,
+    "a992eadcff3099dd72e1820fbd2115aa"
+  ]
+}

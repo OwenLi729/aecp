@@ -1,41 +1,96 @@
-"""UCI Dermatology data and its clinical / histopathology acquisition stages."""
-from io import BytesIO
+import ast
+import csv
+import hashlib
+import io
+import json
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
 import numpy as np
 
-
-DATA_URL = "https://archive.ics.uci.edu/static/public/33/dermatology.zip"
-DEFAULT_DATA = Path("data/dermatology.data")
-CLINICAL = np.array(list(range(11)) + [33])  # UCI columns 1-11 and 34 (age).
-HISTOPATHOLOGY = np.arange(11, 33)  # UCI columns 12-33.
-STAGES = (CLINICAL, np.concatenate([CLINICAL, HISTOPATHOLOGY]))
+FILES = json.loads(Path(__file__).with_name("release.json").read_text())
 
 
-def load_dermatology(path=DEFAULT_DATA):
-    """Cache the original UCI file; preserve '?' ages for training-only imputation."""
-    path = Path(path)
-    if not path.exists():
-        with urlopen(DATA_URL, timeout=30) as response:
-            with ZipFile(BytesIO(response.read())) as archive:
-                payload = archive.read("dermatology.data")
-        # Parse before caching, so a malformed download does not become the cache.
-        values = _parse(BytesIO(payload))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(payload)
-    else:
-        values = _parse(path)
-    return values[:, :34], values[:, 34].astype(int) - 1
+def checksum(path):
+    digest = hashlib.md5()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1048576), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
-def _parse(source):
-    values = np.genfromtxt(source, delimiter=",", missing_values="?", filling_values=np.nan, ndmin=2)
-    if values.ndim != 2 or values.shape[1] != 35 or not len(values):
-        raise ValueError("expected UCI Dermatology's 34 features and one class column")
-    if not np.isfinite(values[:, :33]).all() or np.isinf(values[:, 33]).any():
-        raise ValueError("only age may be missing; all other features must be finite")
-    if not np.isin(values[:, 34], np.arange(1, 7)).all():
-        raise ValueError("Dermatology class labels must be integers 1 through 6")
-    return values
+def prepare(root):
+    root.mkdir(parents=True, exist_ok=True)
+    for name, (file_id, expected) in FILES.items():
+        path = root / name
+        if not path.exists():
+            temp = path.with_suffix(".part")
+            url = f"https://ndownloader.figshare.com/files/{file_id}"
+            with urlopen(url, timeout=120) as src, temp.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            if checksum(temp) != expected:
+                raise ValueError(f"download checksum mismatch for {name}")
+            temp.replace(path)
+        elif checksum(path) != expected:
+            raise ValueError(f"checksum mismatch for {path}")
+    conditions = json.loads((root / "release_conditions.json").read_text())
+    evidence = json.loads((root / "release_evidences.json").read_text())
+    questions = [k for k, v in evidence.items() if v["data_type"] == "B"]
+    return conditions, questions
+
+
+@dataclass
+class Patients:
+    intake: np.ndarray
+    answers: np.ndarray
+    labels: np.ndarray
+    differential: np.ndarray
+    indices: np.ndarray
+
+    def __getitem__(self, index):
+        return Patients(*(v[index] for v in vars(self).values()))
+
+
+def sample(root, split, count, conditions, questions, rng):
+    labels = {v["condition_name"]: i for i, v in enumerate(conditions.values())}
+    keys = {q: i for i, q in enumerate(questions)}
+    intake = np.empty((count, 3), dtype=int)
+    answers = np.zeros((count, len(keys)), dtype=bool)
+    y = np.empty(count, dtype=int)
+    weights = np.zeros((count, len(labels)))
+    with ZipFile(root / f"release_{split}_patients.zip") as archive:
+        (name,) = archive.namelist()
+        with archive.open(name) as stream:
+            total = sum(1 for _ in stream) - 1
+        indices = rng.choice(total, count, replace=False)
+        selected = {idx: i for i, idx in enumerate(indices)}
+        with archive.open(name) as stream:
+            rows = csv.DictReader(io.TextIOWrapper(stream, encoding="utf-8-sig"))
+            for idx, row in enumerate(rows):
+                if idx not in selected:
+                    continue
+                i = selected.pop(idx)
+                initial = keys[row["INITIAL_EVIDENCE"]]
+                intake[i] = int(row["AGE"]), int(row["SEX"] == "F"), initial
+                for token in ast.literal_eval(row["EVIDENCES"]):
+                    if token in keys:
+                        answers[i, keys[token]] = True
+                if not answers[i, initial]:
+                    raise ValueError("initial finding missing from evidence")
+                y[i] = labels[row["PATHOLOGY"]]
+                for disease, mass in ast.literal_eval(row["DIFFERENTIAL_DIAGNOSIS"]):
+                    if mass > 0.01:
+                        weights[i, labels[disease]] = mass
+                if not weights[i, y[i]]:
+                    weights[i, y[i]] = 0.01
+        if selected:
+            raise ValueError("unexpected patient file layout")
+    weights /= weights.sum(axis=1, keepdims=True)
+    return Patients(intake, answers, y, weights, indices)
+
+
+if __name__ == "__main__":
+    prepare(Path("data/ddxplus"))
